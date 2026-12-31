@@ -1,0 +1,5 @@
+Package {
+    name: "bloodbigint"
+    version: "0.1.0"
+    entry: "bloodbigint.main"
+}

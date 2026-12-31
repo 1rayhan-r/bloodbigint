@@ -1,0 +1,9 @@
+namespace bloodbigint
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let f = BigInt.from_i64(1)
+    for i in 1..101u64 { f = f.mul(BigInt.from_u64(i)) }
+    std.sys.Stdio.write_out("100! = ")?
+    std.sys.Stdio.write_out(f.to_str())?
+    std.sys.Stdio.write_out("\n")?
+}

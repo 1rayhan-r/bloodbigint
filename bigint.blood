@@ -1,0 +1,342 @@
+/// bloodbigint: arbitrary-precision signed integers for Blood.
+/// Magnitude is base 2^32 little-endian limbs; sign is separate. Arithmetic is
+/// exact for any size; division is binary long division (simple, always correct).
+namespace bloodbigint
+
+@derive(Copy, std.Eq, std.Show)
+pub enum BigError { DivideByZero, BadDigit, Empty }
+
+/// A signed big integer. `mag` never has trailing zero limbs; zero has `mag == []`.
+pub struct BigInt { neg: bool, mag: Vec<u32> }
+
+/// Quotient and remainder of a division (C-style truncation toward zero).
+pub struct DivMod { q: BigInt, r: BigInt }
+
+const BASE: u64 = 4294967296
+
+fn trim(m: Vec<u32>) -> Vec<u32> {
+    let n: u64 = m.len()
+    loop {
+        if n > 0 && m[n - 1] == 0 { n -= 1 } else { break }
+    }
+    let out: Vec<u32> = []
+    for i in 0..n { out.push(m[i]) }
+    out
+}
+
+fn copy_mag(m: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for v in m { out.push(v) }
+    out
+}
+
+fn mag_from_u64(x: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let v: u64 = x
+    loop {
+        if v == 0 { break }
+        out.push(std.u64.to_u32(v % BASE))
+        v = v / BASE
+    }
+    out
+}
+
+fn mag_cmp(a: Vec<u32>, b: Vec<u32>) -> i32 {
+    if a.len() != b.len() {
+        if a.len() > b.len() { 1 } else { 0 - 1 }
+    } else {
+        let res: i32 = 0
+        let i: u64 = a.len()
+        loop {
+            if i == 0 { break }
+            i -= 1
+            if a[i] != b[i] {
+                if a[i] > b[i] { res = 1 } else { res = 0 - 1 }
+                break
+            }
+        }
+        res
+    }
+}
+
+fn mag_add(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let n: u64 = if a.len() > b.len() { a.len() } else { b.len() }
+    let carry: u64 = 0
+    for i in 0..n {
+        let av: u64 = if i < a.len() { std.u32.to_u64(a[i]) } else { 0 }
+        let bv: u64 = if i < b.len() { std.u32.to_u64(b[i]) } else { 0 }
+        let s: u64 = av + bv + carry
+        out.push(std.u64.to_u32(s % BASE))
+        carry = s / BASE
+    }
+    if carry > 0 { out.push(std.u64.to_u32(carry)) }
+    trim(out)
+}
+
+/// Requires `mag_cmp(a, b) >= 0`.
+fn mag_sub(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let borrow: i64 = 0
+    for i in 0..a.len() {
+        let av: i64 = std.u32.to_i64(a[i])
+        let bv: i64 = if i < b.len() { std.u32.to_i64(b[i]) } else { 0 }
+        let d: i64 = av - bv - borrow
+        if d < 0 {
+            out.push(std.i64.to_u32(d + 4294967296))
+            borrow = 1
+        } else {
+            out.push(std.i64.to_u32(d))
+            borrow = 0
+        }
+    }
+    trim(out)
+}
+
+fn mag_mul_small(a: Vec<u32>, d: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let carry: u64 = 0
+    for i in 0..a.len() {
+        let cur: u64 = std.u32.to_u64(a[i]) * d + carry
+        out.push(std.u64.to_u32(cur % BASE))
+        carry = cur / BASE
+    }
+    loop {
+        if carry == 0 { break }
+        out.push(std.u64.to_u32(carry % BASE))
+        carry = carry / BASE
+    }
+    trim(out)
+}
+
+fn mag_add_small(a: Vec<u32>, d: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let carry: u64 = d
+    for i in 0..a.len() {
+        let cur: u64 = std.u32.to_u64(a[i]) + carry
+        out.push(std.u64.to_u32(cur % BASE))
+        carry = cur / BASE
+    }
+    loop {
+        if carry == 0 { break }
+        out.push(std.u64.to_u32(carry % BASE))
+        carry = carry / BASE
+    }
+    trim(out)
+}
+
+fn mag_mul(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    if a.len() == 0 || b.len() == 0 { return [] }
+    let acc: Vec<u64> = []
+    for _ in 0..a.len() + b.len() { acc.push(0) }
+    for i in 0..a.len() {
+        let carry: u64 = 0
+        for j in 0..b.len() {
+            let cur: u64 = acc[i + j] + std.u32.to_u64(a[i]) * std.u32.to_u64(b[j]) + carry
+            acc[i + j] = cur % BASE
+            carry = cur / BASE
+        }
+        acc[i + b.len()] = carry
+    }
+    let out: Vec<u32> = []
+    for v in acc { out.push(std.u64.to_u32(v)) }
+    trim(out)
+}
+
+fn shl1(a: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let carry: u64 = 0
+    for i in 0..a.len() {
+        let v: u64 = std.u32.to_u64(a[i]) * 2 + carry
+        out.push(std.u64.to_u32(v % BASE))
+        carry = v / BASE
+    }
+    if carry > 0 { out.push(std.u64.to_u32(carry)) }
+    trim(out)
+}
+
+fn get_bit(a: Vec<u32>, idx: u64) -> bool {
+    let limb = idx / 32
+    if limb >= a.len() { return false }
+    let v: u64 = std.u32.to_u64(a[limb])
+    ((v >> (idx % 32)) & 1) == 1
+}
+
+struct Sdiv { q: Vec<u32>, rem: u32 }
+
+fn div_small(a: Vec<u32>, d: u32) -> Sdiv {
+    let out: Vec<u32> = []
+    for _ in 0..a.len() { out.push(0) }
+    let rem: u64 = 0
+    let du: u64 = std.u32.to_u64(d)
+    let i: u64 = a.len()
+    loop {
+        if i == 0 { break }
+        i -= 1
+        let cur: u64 = rem * BASE + std.u32.to_u64(a[i])
+        out[i] = std.u64.to_u32(cur / du)
+        rem = cur % du
+    }
+    Sdiv { q: trim(out), rem: std.u64.to_u32(rem) }
+}
+
+fn mag_divmod(a: Vec<u32>, b: Vec<u32>) -> DivMod {
+    let q: Vec<u32> = [0]
+    let r: Vec<u32> = []
+    let nbits: u64 = a.len() * 32
+    for k in 0..nbits {
+        let idx: u64 = nbits - 1 - k
+        q = shl1(q)
+        r = shl1(r)
+        if get_bit(a, idx) { r = mag_add_small(r, 1) }
+        if mag_cmp(r, b) >= 0 {
+            r = mag_sub(r, b)
+            q = mag_add_small(q, 1)
+        }
+    }
+    DivMod { q: make(false, q), r: make(false, r) }
+}
+
+fn make(neg: bool, mag: Vec<u32>) -> BigInt {
+    let m = trim(mag)
+    if m.len() == 0 {
+        BigInt { neg: false, mag: m }
+    } else {
+        BigInt { neg: neg, mag: m }
+    }
+}
+
+pub fn BigInt.zero() -> BigInt { BigInt { neg: false, mag: [] } }
+
+pub fn BigInt.from_i64(x: i64) -> BigInt {
+    if x == 0 { return BigInt.zero() }
+    if x < 0 {
+        make(true, mag_from_u64(std.i64.to_u64(0 - x)))
+    } else {
+        make(false, mag_from_u64(std.i64.to_u64(x)))
+    }
+}
+
+pub fn BigInt.from_u64(x: u64) -> BigInt {
+    make(false, mag_from_u64(x))
+}
+
+/// Parses an optional leading `-` followed by decimal digits.
+pub fn BigInt.from_str(s: str) -> BigInt fails { BigError } {
+    let n = s.len()
+    if n == 0 { fail BigError.Empty }
+    let start: u64 = if s.byte(0) == '-' { 1 } else { 0 }
+    if start >= n { fail BigError.Empty }
+    let mag: Vec<u32> = []
+    for i in start..n {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { fail BigError.BadDigit }
+        let d: u64 = std.i32.to_u64(std.u8.to_i32(c) - 48)
+        mag = mag_mul_small(mag, 10)
+        mag = mag_add_small(mag, d)
+    }
+    let neg = start == 1 && mag.len() > 0
+    BigInt { neg: neg, mag: mag }
+}
+
+fn bytes_str(move b: std.bytes.Bytes) -> str {
+    try { b.into_str()? } catch { _ => "" }
+}
+
+/// Decimal string, with a leading `-` when negative.
+pub fn BigInt.to_str(a: BigInt) -> str {
+    let b = std.bytes.Bytes.new()
+    if a.mag.len() == 0 {
+        b.push_byte('0')
+        return bytes_str(move b)
+    }
+    if a.neg { b.push_byte('-') }
+    let chunks: Vec<u32> = []
+    let cur: Vec<u32> = copy_mag(a.mag)
+    loop {
+        if cur.len() == 0 { break }
+        let dr = div_small(cur, 1000000000)
+        chunks.push(dr.rem)
+        cur = dr.q
+    }
+    let top: u64 = chunks.len() - 1
+    b.push_str(std.text.show(std.u32.to_u64(chunks[top])))
+    let i: u64 = top
+    loop {
+        if i == 0 { break }
+        i -= 1
+        let ds = std.text.show(std.u32.to_u64(chunks[i]))
+        let pad: u64 = 9 - ds.len()
+        for _ in 0..pad { b.push_byte('0') }
+        b.push_str(ds)
+    }
+    bytes_str(move b)
+}
+
+pub fn BigInt.negate(a: BigInt) -> BigInt { make(!a.neg, copy_mag(a.mag)) }
+
+pub fn BigInt.is_zero(a: BigInt) -> bool { a.mag.len() == 0 }
+
+pub fn BigInt.add(a: BigInt, b: BigInt) -> BigInt {
+    if a.neg == b.neg {
+        make(a.neg, mag_add(a.mag, b.mag))
+    } else {
+        let c = mag_cmp(a.mag, b.mag)
+        if c > 0 { make(a.neg, mag_sub(a.mag, b.mag)) }
+        else if c < 0 { make(b.neg, mag_sub(b.mag, a.mag)) }
+        else { BigInt.zero() }
+    }
+}
+
+pub fn BigInt.sub(a: BigInt, b: BigInt) -> BigInt { a.add(b.negate()) }
+
+pub fn BigInt.mul(a: BigInt, b: BigInt) -> BigInt {
+    make(a.neg != b.neg, mag_mul(a.mag, b.mag))
+}
+
+/// Truncating division: `q` rounds toward zero, `r` has the sign of `a`.
+pub fn BigInt.divmod(a: BigInt, b: BigInt) -> DivMod fails { BigError } {
+    if b.mag.len() == 0 { fail BigError.DivideByZero }
+    let dm = mag_divmod(a.mag, b.mag)
+    let q = make(a.neg != b.neg, copy_mag(dm.q.mag))
+    let r = make(a.neg, copy_mag(dm.r.mag))
+    DivMod { q: q, r: r }
+}
+
+/// `a` to the power `exp` (0 gives 1).
+pub fn BigInt.pow(a: BigInt, exp: u64) -> BigInt {
+    let result = BigInt.from_i64(1)
+    let base = make(a.neg, copy_mag(a.mag))
+    let e: u64 = exp
+    loop {
+        if e == 0 { break }
+        if e % 2 == 1 { result = result.mul(base) }
+        e = e / 2
+        if e > 0 { base = base.mul(base) }
+    }
+    result
+}
+
+pub fn BigInt.cmp(a: BigInt, b: BigInt) -> i32 {
+    if a.neg != b.neg {
+        if a.neg { 0 - 1 } else { 1 }
+    } else if a.neg {
+        0 - mag_cmp(a.mag, b.mag)
+    } else {
+        mag_cmp(a.mag, b.mag)
+    }
+}
+
+/// Greatest common divisor (always non-negative).
+pub fn BigInt.gcd(a: BigInt, b: BigInt) -> BigInt {
+    let x = make(false, copy_mag(a.mag))
+    let y = make(false, copy_mag(b.mag))
+    loop {
+        if y.mag.len() == 0 { break }
+        let dm = mag_divmod(x.mag, y.mag)
+        let r = make(false, copy_mag(dm.r.mag))
+        x = y
+        y = r
+    }
+    x
+}

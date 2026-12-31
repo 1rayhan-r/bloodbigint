@@ -1,0 +1,79 @@
+namespace bloodbigint
+
+test "from_str and to_str round trip" {
+    assert BigInt.from_str("123456789012345678901234567890")?.to_str() == "123456789012345678901234567890"
+    assert BigInt.from_str("-98765432109876543210")?.to_str() == "-98765432109876543210"
+    assert BigInt.from_str("0")?.to_str() == "0"
+    assert BigInt.from_str("-0")?.to_str() == "0"
+}
+
+test "powers" {
+    assert BigInt.from_i64(2).pow(64).to_str() == "18446744073709551616"
+    assert BigInt.from_i64(2).pow(256).to_str() == "115792089237316195423570985008687907853269984665640564039457584007913129639936"
+    assert BigInt.from_i64(0 - 13).pow(5).to_str() == "-371293"
+    assert BigInt.from_i64(7).pow(0).to_str() == "1"
+}
+
+test "100 factorial" {
+    let f = BigInt.from_i64(1)
+    for i in 1..101u64 { f = f.mul(BigInt.from_u64(i)) }
+    assert f.to_str() == "93326215443944152681699238856266700490715968264381621468592963895217599993229915608941463976156518286253697920827223758251185210916864000000000000000000000000"
+}
+
+test "big multiplication and addition" {
+    let a = BigInt.from_str("123456789012345678901234567890")?
+    let b = BigInt.from_str("987654321098765432109876543210")?
+    assert a.mul(b).to_str() == "121932631137021795226185032733622923332237463801111263526900"
+    let t = BigInt.from_str("1000000000000000000000000000000")?
+    assert t.add(BigInt.from_i64(1)).to_str() == "1000000000000000000000000000001"
+    assert BigInt.from_i64(5).sub(BigInt.from_str("12345678901234567890")?).to_str() == "-12345678901234567885"
+}
+
+test "divmod of 100! by 97" {
+    let f = BigInt.from_i64(1)
+    for i in 1..101u64 { f = f.mul(BigInt.from_u64(i)) }
+    let dm = f.divmod(BigInt.from_i64(97))?
+    assert dm.q.to_str() == "962125932411795388471126173775945365883669775921460015140133648404305154569380573288056329651098126662409256915744574827331806298112000000000000000000000000"
+    assert dm.r.to_str() == "0"
+}
+
+test "divmod of 2^256 by 2^128 + 1" {
+    let dm = BigInt.from_i64(2).pow(256).divmod(BigInt.from_i64(2).pow(128).add(BigInt.from_i64(1)))?
+    assert dm.q.to_str() == "340282366920938463463374607431768211455"
+    assert dm.r.to_str() == "1"
+}
+
+test "negative division truncates toward zero" {
+    let dm = BigInt.from_i64(0 - 7).divmod(BigInt.from_i64(2))?
+    assert dm.q.to_str() == "-3"
+    assert dm.r.to_str() == "-1"
+    let dm2 = BigInt.from_i64(7).divmod(BigInt.from_i64(0 - 2))?
+    assert dm2.q.to_str() == "-3"
+    assert dm2.r.to_str() == "1"
+}
+
+test "gcd and comparison" {
+    assert BigInt.from_i64(1071).gcd(BigInt.from_i64(462)).to_str() == "21"
+    assert BigInt.from_i64(0 - 1071).gcd(BigInt.from_i64(462)).to_str() == "21"
+    assert BigInt.from_str("999999999999999999999999999999")?.cmp(BigInt.from_str("1000000000000000000000000000000")?) == 0 - 1
+    assert BigInt.from_i64(0 - 5).cmp(BigInt.from_i64(3)) == 0 - 1
+    assert BigInt.from_i64(5).cmp(BigInt.from_i64(5)) == 0
+}
+
+fn rejects(s: str) -> bool {
+    let r = try { BigInt.from_str(s)? } catch { _ => return true }
+    false
+}
+
+fn div_zero_rejected() -> bool {
+    let r = try { BigInt.from_i64(1).divmod(BigInt.zero())? } catch { _ => return true }
+    false
+}
+
+test "errors: bad digits, empty, divide by zero" {
+    assert rejects("12a3")
+    assert rejects("")
+    assert rejects("-")
+    assert !rejects("123")
+    assert div_zero_rejected()
+}
